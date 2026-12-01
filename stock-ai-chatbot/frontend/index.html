@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dalal Desk · Indian stock research assistant</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="tape" aria-label="Market ticker"><div class="tape-track" id="tape"></div></div>
+
+<div class="shell">
+  <aside class="side">
+    <h1>Dalal Desk</h1>
+    <p class="tag">Research Indian stocks in plain language.</p>
+    <nav id="nav">
+      <button data-tab="chat" class="on">Ask</button>
+      <button data-tab="lookup">Stock lookup</button>
+      <button data-tab="watch">Watchlist</button>
+      <button data-tab="port">Portfolio</button>
+      <button data-tab="profile">My profile</button>
+    </nav>
+    <label class="who">Signed in as
+      <input id="username" value="demo" maxlength="32" autocomplete="off">
+    </label>
+    <p class="mode" id="mode"></p>
+  </aside>
+
+  <main>
+    <section id="tab-chat" class="tab on">
+      <div id="log" class="log"></div>
+      <div class="chips" id="chips">
+        <button>Should I invest in TCS?</button>
+        <button>Compare Infosys and Wipro</button>
+        <button>What are the top banking stocks?</button>
+        <button>Latest news on Reliance</button>
+      </div>
+      <form id="chatform" class="composer">
+        <input id="msg" placeholder="Ask about a company, a sector, or your portfolio" autocomplete="off">
+        <button class="primary">Send</button>
+      </form>
+    </section>
+
+    <section id="tab-lookup" class="tab">
+      <form id="lookupform" class="row">
+        <input id="sym" placeholder="Company or symbol, e.g. HDFC Bank">
+        <button class="primary">Analyze</button>
+      </form>
+      <div id="lookupout"></div>
+    </section>
+
+    <section id="tab-watch" class="tab">
+      <form id="watchform" class="row">
+        <input id="wsym" placeholder="Add a company or symbol">
+        <button class="primary">Add to watchlist</button>
+      </form>
+      <div id="watchout"></div>
+    </section>
+
+    <section id="tab-port" class="tab">
+      <form id="portform" class="row wrap">
+        <input id="psym" placeholder="Symbol">
+        <input id="pqty" type="number" min="0" step="any" placeholder="Quantity">
+        <input id="pprice" type="number" min="0" step="any" placeholder="Avg buy price (₹)">
+        <button class="primary">Add holding</button>
+      </form>
+      <div id="portout"></div>
+    </section>
+
+    <section id="tab-profile" class="tab">
+      <p class="lead">Your answers are adjusted to this profile, for example by penalizing volatile stocks if your risk tolerance is low.</p>
+      <form id="profform" class="stack">
+        <label>Risk tolerance
+          <select id="risk"><option value="low">Low</option><option value="moderate">Moderate</option><option value="high">High</option></select>
+        </label>
+        <label>Investment horizon
+          <select id="horizon"><option value="short">Under 1 year</option><option value="medium">1 to 3 years</option><option value="long">3+ years</option></select>
+        </label>
+        <label>Preferred sectors (comma separated)
+          <input id="sectors" placeholder="banking, it, pharma">
+        </label>
+        <button class="primary">Save profile</button>
+        <p id="profmsg" class="ok"></p>
+      </form>
+    </section>
+    <p class="foot" id="disc"></p>
+  </main>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
