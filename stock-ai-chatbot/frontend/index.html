@@ -3,24 +3,29 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Dalal Desk · Indian stock research assistant</title>
+<title>Dalal Desk · Indian stock research &amp; live market assistant</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style.css?v=2">
 </head>
 <body>
 <div class="tape" aria-label="Market ticker"><div class="tape-track" id="tape"></div></div>
 
 <div class="shell">
   <aside class="side">
-    <h1>Dalal Desk</h1>
-    <p class="tag">Research Indian stocks in plain language.</p>
+    <div class="brand">
+      <h1>Dalal Desk</h1>
+      <p class="tag">Live Indian stock market intelligence.</p>
+      <div id="mkt-badge" class="mkt-badge">Checking market…</div>
+    </div>
     <nav id="nav">
-      <button data-tab="chat" class="on">Ask</button>
-      <button data-tab="lookup">Stock lookup</button>
+      <button data-tab="chat" class="on">Ask AI</button>
+      <button data-tab="market">Market Pulse</button>
+      <button data-tab="lookup">Stock Lookup</button>
+      <button data-tab="compare">Compare</button>
       <button data-tab="watch">Watchlist</button>
       <button data-tab="port">Portfolio</button>
-      <button data-tab="profile">My profile</button>
+      <button data-tab="profile">My Profile</button>
     </nav>
     <label class="who">Signed in as
       <input id="username" value="demo" maxlength="32" autocomplete="off">
@@ -32,45 +37,69 @@
     <section id="tab-chat" class="tab on">
       <div id="log" class="log"></div>
       <div class="chips" id="chips">
+        <button>How is the market today?</button>
+        <button>Top gainers today</button>
         <button>Should I invest in TCS?</button>
         <button>Compare Infosys and Wipro</button>
         <button>What are the top banking stocks?</button>
         <button>Latest news on Reliance</button>
       </div>
       <form id="chatform" class="composer">
-        <input id="msg" placeholder="Ask about a company, a sector, or your portfolio" autocomplete="off">
+        <input id="msg" placeholder="Ask about any stock, Nifty/Sensex, sector, gainers, or your portfolio" autocomplete="off">
         <button class="primary">Send</button>
       </form>
     </section>
 
+    <section id="tab-market" class="tab">
+      <div class="tab-head">
+        <div>
+          <h2>Live Market Pulse</h2>
+          <p class="lead" id="mkt-sub">Real-time Indian indices, global macro cues, sector heat &amp; Nifty movers.</p>
+        </div>
+        <button class="primary" id="refresh-mkt">Refresh Live Data</button>
+      </div>
+      <div id="marketout"><p class="empty">Loading live market data…</p></div>
+    </section>
+
     <section id="tab-lookup" class="tab">
       <form id="lookupform" class="row">
-        <input id="sym" placeholder="Company or symbol, e.g. HDFC Bank">
+        <input id="sym" placeholder="Company or symbol, e.g. HDFC Bank, Eternal, TCS, Reliance">
         <button class="primary">Analyze</button>
       </form>
-      <div id="lookupout"></div>
+      <div id="lookupout"><p class="empty">Search any NSE-listed company for live price, interactive chart, fundamentals, technicals &amp; news.</p></div>
+    </section>
+
+    <section id="tab-compare" class="tab">
+      <form id="compareform" class="row wrap">
+        <input id="cmp-a" placeholder="First stock (e.g. TCS)">
+        <input id="cmp-b" placeholder="Second stock (e.g. Infosys)">
+        <button class="primary">Compare</button>
+      </form>
+      <div id="compareout"><p class="empty">Enter two NSE stocks to compare fundamentals, technicals, scores &amp; normalized price performance.</p></div>
     </section>
 
     <section id="tab-watch" class="tab">
       <form id="watchform" class="row">
-        <input id="wsym" placeholder="Add a company or symbol">
+        <input id="wsym" placeholder="Add a company or symbol (e.g. HDFC Bank, Eternal)">
         <button class="primary">Add to watchlist</button>
       </form>
+      <p id="watcherr" class="err form-err"></p>
       <div id="watchout"></div>
     </section>
 
     <section id="tab-port" class="tab">
       <form id="portform" class="row wrap">
-        <input id="psym" placeholder="Symbol">
-        <input id="pqty" type="number" min="0" step="any" placeholder="Quantity">
+        <input id="psym" placeholder="Symbol (e.g. TCS)">
+        <input id="pqty" type="number" min="0.01" step="any" placeholder="Quantity">
         <input id="pprice" type="number" min="0" step="any" placeholder="Avg buy price (₹)">
         <button class="primary">Add holding</button>
       </form>
+      <p id="porterr" class="err form-err"></p>
       <div id="portout"></div>
     </section>
 
     <section id="tab-profile" class="tab">
-      <p class="lead">Your answers are adjusted to this profile, for example by penalizing volatile stocks if your risk tolerance is low.</p>
+      <p class="lead">Your answers and stock scores are adjusted to this profile, for example penalizing high-volatility stocks when risk tolerance is low.</p>
       <form id="profform" class="stack">
         <label>Risk tolerance
           <select id="risk"><option value="low">Low</option><option value="moderate">Moderate</option><option value="high">High</option></select>
@@ -79,7 +108,7 @@
           <select id="horizon"><option value="short">Under 1 year</option><option value="medium">1 to 3 years</option><option value="long">3+ years</option></select>
         </label>
         <label>Preferred sectors (comma separated)
-          <input id="sectors" placeholder="banking, it, pharma">
+          <input id="sectors" placeholder="banking, it, pharma, auto, metals, defence">
         </label>
         <button class="primary">Save profile</button>
         <p id="profmsg" class="ok"></p>
@@ -89,6 +118,6 @@
   </main>
 </div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
-<script src="app.js"></script>
+<script src="app.js?v=2"></script>
 </body>
 </html>

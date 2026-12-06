@@ -14,13 +14,23 @@ def _profile(username: str) -> dict:
         return get_user(db, username).as_dict()
 
 
+def get_market_overview() -> dict:
+    """Live Indian market indices (NIFTY 50, SENSEX, NIFTY BANK, INDIA VIX), global cues, USD/INR, gold, crude oil, and NSE open/closed status."""
+    return md.market_overview()
+
+
+def get_market_movers(limit: int = 6) -> dict:
+    """Live NSE top gainers, top losers, most active stocks, market breadth (advances vs declines), and sector performance."""
+    return md.market_movers(limit=limit)
+
+
 def get_stock_overview(symbol: str) -> dict:
     """Live price plus key fundamentals and business summary for an NSE stock. Accepts a company name ('Infosys') or symbol ('INFY.NS')."""
     return md.overview(symbol)
 
 
 def analyze_stock(symbol: str, username: str = "demo") -> dict:
-    """Full analysis of one stock: P/E, EPS, ROE, margins, growth, trend, RSI, volatility, a 0-100 score and a verdict, personalized to the user's risk profile."""
+    """Full analysis of one stock: P/E, EPS, ROE, margins, growth, trend, RSI, MACD, Bollinger Bands, volatility, a 0-100 score and a verdict, personalized to the user's risk profile."""
     return an.analyze(symbol, _profile(username))
 
 
@@ -35,7 +45,7 @@ def get_news_sentiment(symbol: str) -> dict:
 
 
 def top_stocks(sector: str, limit: int = 5, username: str = "demo") -> dict:
-    """Rank the leading NSE stocks of a sector (banking, it, pharma, auto, fmcg, energy) by analysis score."""
+    """Rank the leading NSE stocks of a sector (banking, it, pharma, auto, fmcg, energy, metals, defence) by analysis score."""
     key = md.SECTOR_WORDS.get(sector.lower().strip(), sector.lower().strip())
     if key not in md.SECTORS:
         return {"error": f"Unknown sector '{sector}'. Choose from: {', '.join(md.SECTORS)}"}
@@ -45,6 +55,7 @@ def top_stocks(sector: str, limit: int = 5, username: str = "demo") -> dict:
         try:
             r = an.analyze(sym, profile)
             return {"symbol": sym, "name": r["fundamentals"]["name"], "price": r["quote"]["price"],
+                    "change_pct": r["quote"]["change_pct"],
                     "pe": r["fundamentals"]["pe"], "roe": r["fundamentals"]["roe"],
                     "score": r["personalization"]["adjusted_score"], "verdict": r["verdict"]}
         except Exception:
@@ -71,7 +82,9 @@ def get_watchlist(username: str = "demo") -> dict:
 
 def add_to_watchlist(symbol: str, username: str = "demo") -> dict:
     """Add a stock to the user's watchlist."""
-    sym = md.resolve_symbol(symbol)
+    if not symbol or not symbol.strip():
+        raise ValueError("Please provide a stock symbol or company name.")
+    sym = md.resolve_symbol_live(symbol)
     md.get_history(sym, "5d")  # validates the symbol
     with SessionLocal() as db:
         if not db.query(WatchlistItem).filter_by(username=username, symbol=sym).first():
@@ -82,7 +95,7 @@ def add_to_watchlist(symbol: str, username: str = "demo") -> dict:
 
 def remove_from_watchlist(symbol: str, username: str = "demo") -> dict:
     """Remove a stock from the user's watchlist."""
-    sym = md.resolve_symbol(symbol)
+    sym = md.resolve_symbol_live(symbol)
     with SessionLocal() as db:
         db.query(WatchlistItem).filter_by(username=username, symbol=sym).delete()
         db.commit()
@@ -111,7 +124,13 @@ def get_portfolio(username: str = "demo") -> dict:
 
 def add_holding(symbol: str, quantity: float, avg_price: float, username: str = "demo") -> dict:
     """Record shares bought: symbol, quantity and average buy price in rupees."""
-    sym = md.resolve_symbol(symbol)
+    if not symbol or not symbol.strip():
+        raise ValueError("Please provide a stock symbol or company name.")
+    if quantity <= 0:
+        raise ValueError("Quantity must be greater than 0.")
+    if avg_price < 0:
+        raise ValueError("Average buy price cannot be negative.")
+    sym = md.resolve_symbol_live(symbol)
     md.get_history(sym, "5d")
     with SessionLocal() as db:
         db.add(Holding(username=username, symbol=sym, quantity=quantity, avg_price=avg_price))
@@ -127,8 +146,9 @@ def remove_holding(holding_id: int, username: str = "demo") -> dict:
     return {"removed": holding_id}
 
 
-TOOLS = [get_stock_overview, analyze_stock, compare_stocks, get_news_sentiment, top_stocks,
-         get_watchlist, add_to_watchlist, remove_from_watchlist, get_portfolio, add_holding, remove_holding]
+TOOLS = [get_market_overview, get_market_movers, get_stock_overview, analyze_stock, compare_stocks,
+         get_news_sentiment, top_stocks, get_watchlist, add_to_watchlist, remove_from_watchlist,
+         get_portfolio, add_holding, remove_holding]
 REGISTRY = {f.__name__: f for f in TOOLS}
 _JSON_TYPES = {str: "string", int: "integer", float: "number"}
 

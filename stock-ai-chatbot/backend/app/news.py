@@ -21,9 +21,7 @@ def sentiment(text: str) -> float:
 def _fetch_news(symbol: str) -> list:
     """Fetch news via yf.Search (works with modern yfinance). Falls back to empty list."""
     try:
-        # Try the company name for better results (e.g. "Reliance Industries" instead of "RELIANCE.NS")
-        ticker = yf.Ticker(symbol)
-        info = md.cached(("info", symbol), lambda: ticker.info or {})
+        info = md.get_info(symbol)
         query = info.get("longName") or info.get("shortName") or symbol.replace(".NS", "").replace(".BO", "")
         results = yf.Search(query, news_count=10).news or []
         return results
@@ -32,11 +30,10 @@ def _fetch_news(symbol: str) -> list:
 
 
 def get_news(symbol_or_name: str, limit: int = 8) -> dict:
-    symbol = md.resolve_symbol(symbol_or_name)
+    symbol = md.resolve_symbol_live(symbol_or_name)
     raw = md.cached(("news", symbol), lambda: _fetch_news(symbol))
     items = []
     for it in raw[:limit]:
-        # yf.Search returns flat dicts; Ticker.news returned nested "content" dicts — handle both
         c = it.get("content", it)
         title = c.get("title") or it.get("title") or ""
         if not title:

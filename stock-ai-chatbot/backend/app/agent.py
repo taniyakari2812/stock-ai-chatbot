@@ -60,7 +60,7 @@ def _fmt_analysis(r: dict) -> str:
     lines = [f"**{f['name']}** ({r['symbol']}): ₹{r['quote']['price']:,} ({r['quote']['change_pct']:+}% today)",
              f"**Verdict: {r['verdict']}** (score {p['adjusted_score']}/100)", "",
              f"- P/E {_n(f['pe'])} | EPS ₹{_n(f['eps'], 2)} | ROE {_n(f['roe'] and f['roe'] * 100, 1, '%')}",
-             f"- Trend: {t['trend']} | RSI {t['rsi14']} | 1-year return {_n(t['return_1y_pct'], 1, '%')}",
+             f"- Trend: {t['trend']} | RSI {t['rsi14']} | MACD hist {_n(t.get('macd_hist'), 2)} | 1-year return {_n(t['return_1y_pct'], 1, '%')}",
              "", "**Why:**"]
     lines += [f"- {x}" for x in r["fundamental_score"]["reasons"] + r["technical_score"]["reasons"]]
     if p["notes"]:
@@ -71,6 +71,7 @@ def _fmt_analysis(r: dict) -> str:
 def run_fallback(username: str, message: str) -> dict:
     low, used = message.lower(), []
     syms = md.find_symbols(message)
+    tokens = low.replace(",", " ").replace("?", " ").split()
 
     def use(name, **kw):
         used.append(name)
@@ -95,7 +96,6 @@ def run_fallback(username: str, message: str) -> dict:
         else:
             wl = result["watchlist"]
             if wl:
-                # Use safe _pct() so None change_pct doesn't crash the format string
                 lines = "\n".join(f"- {w['symbol']}: \u20b9{w['price']} ({_pct(w['change_pct'])})" for w in wl)
                 reply = f"**Your watchlist**\n{lines}"
             else:
@@ -124,13 +124,34 @@ def run_fallback(username: str, message: str) -> dict:
                      f"- 1-yr return: {_n(a['technicals']['return_1y_pct'], 1, '%')} vs {_n(b['technicals']['return_1y_pct'], 1, '%')}\n"
                      f"- Higher score: **{c['higher_score']}**\n\n{c['note']}")
     elif ("compare" in low or " vs " in low or "versus" in low) and len(syms) == 1:
-        # User asked to compare but only one symbol was recognised
         reply = (f"I found **{syms[0]}** but couldn't identify the second company. "
                  "Please name both companies clearly, e.g. 'Compare TCS and Infosys'.")
     elif ("compare" in low or " vs " in low or "versus" in low) and not syms:
         reply = "Please name two companies to compare, e.g. 'Compare TCS and Infosys'."
-    elif any(w in low for w in ("top", "best")) and any(w in low.replace(",", " ").split() for w in md.SECTOR_WORDS):
-        sector = next(w for w in low.replace(",", " ").split() if w in md.SECTOR_WORDS)
+    elif any(w in low for w in ("gainer", "loser", "mover", "active", "breadth")):
+        mv = use("get_market_movers")
+        if "error" in mv:
+            reply = f"Sorry, couldn't fetch market movers: {mv['error']}"
+        else:
+            b = mv["breadth"]
+            g = "\n".join(f"- {x['short']}: \u20b9{x['price']:,} ({_pct(x['change_pct'])})" for x in mv["gainers"][:5])
+            l = "\n".join(f"- {x['short']}: \u20b9{x['price']:,} ({_pct(x['change_pct'])})" for x in mv["losers"][:5])
+            reply = (f"**NSE Market Movers** (Breadth: {b['advances']} advancing / {b['declines']} declining)\n\n"
+                     f"**Top Gainers**\n{g or '- n/a'}\n\n**Top Losers**\n{l or '- n/a'}")
+    elif any(w in low for w in ("nifty", "sensex", "market", "global", "vix", "usd", "inr", "gold", "crude")) and (
+        not syms or all(s.startswith("^") for s in syms)
+    ):
+        ov = use("get_market_overview")
+        if "error" in ov:
+            reply = f"Sorry, couldn't fetch live market overview: {ov['error']}"
+        else:
+            ms = ov["market_status"]
+            ind = "\n".join(f"- {x['name']}: {x['price']:,} ({_pct(x['change_pct'])})" for x in ov["indian_indices"])
+            mac = "\n".join(f"- {x['name']}: {x['price']:,} ({_pct(x['change_pct'])})" for x in ov["global_macro"])
+            reply = (f"**Live Market Pulse** — NSE: **{ms['status']}** ({ms['ist_time']})\n\n"
+                     f"**Indian Indices**\n{ind or '- n/a'}\n\n**Global & Macro**\n{mac or '- n/a'}")
+    elif any(w in low for w in ("top", "best", "sector")) and any(w in tokens for w in md.SECTOR_WORDS):
+        sector = next(w for w in tokens if w in md.SECTOR_WORDS)
         r = use("top_stocks", sector=sector)
         if "error" in r:
             reply = f"Sorry: {r['error']}"
@@ -151,8 +172,9 @@ def run_fallback(username: str, message: str) -> dict:
         r = use("analyze_stock", symbol=syms[0])
         reply = _fmt_analysis(r) if "error" not in r else f"Sorry: {r['error']}"
     else:
-        reply = ("I can analyze a stock ('Should I invest in TCS?'), compare two ('Compare Infosys and Wipro'), "
-                 "rank a sector ('Top banking stocks'), show news, or manage your watchlist and portfolio.")
+        reply = ("I can analyze any NSE stock ('Should I invest in TCS?'), compare two ('Compare Infosys and Wipro'), "
+                 "show live market overview ('How is Nifty today?', 'Top gainers'), rank sectors ('Top banking stocks'), "
+                 "fetch news, or manage your watchlist and portfolio.")
     return {"reply": reply + f"\n\n_{DISCLAIMER}_", "tools_used": used, "mode": "rules"}
 
 
