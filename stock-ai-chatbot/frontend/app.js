@@ -1,5 +1,9 @@
 const $ = (id) => document.getElementById(id);
-const user = () => ($("username").value.trim() || "demo").toLowerCase();
+let currentUser = localStorage.getItem("auth_user") || "demo";
+let authToken = localStorage.getItem("auth_token") || "";
+let currentSessionId = null;
+
+const user = () => currentUser;
 const inr = (n) => (n == null ? "n/a" : "₹" + Number(n).toLocaleString("en-IN", { maximumFractionDigits: 2 }));
 const num = (n, d = 2) => (n == null ? "n/a" : Number(n).toLocaleString("en-IN", { maximumFractionDigits: d }));
 const mcapCr = (n) => (n == null ? "n/a" : "₹" + Math.round(Number(n) / 1e7).toLocaleString("en-IN") + " Cr");
@@ -8,9 +12,15 @@ const cls = (n) => (n > 0 ? "up" : n < 0 ? "down" : "");
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
 async function api(path, opts = {}) {
-  const r = await fetch("/api" + path, { headers: { "Content-Type": "application/json" }, ...opts });
+  const headers = { "Content-Type": "application/json", ...(opts.headers || {}) };
+  if (authToken) headers["Authorization"] = "Bearer " + authToken;
+  const r = await fetch("/api" + path, { ...opts, headers });
   const data = await r.json().catch(() => ({}));
   if (!r.ok) {
+    if (r.status === 401 && !path.startsWith("/auth/")) {
+      clearAuthState();
+      openAuthModal("login", data.detail || "Please log in to continue.");
+    }
     const detail = Array.isArray(data.detail)
       ? data.detail.map((e) => e.msg || JSON.stringify(e)).join("; ")
       : data.detail;
@@ -19,19 +29,72 @@ async function api(path, opts = {}) {
   return data;
 }
 
+function inlineFmt(s) {
+  return s
+    .replace(/&lt;br\s*\/?&gt;/gi, "<br>")
+    .replace(/\[((?:\[[^\]]+\]|[^\]])+)\]\((https?:\/\/(?:(?!&quot;|&lt;)[^\s<)])+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
+    .replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/\*\*(.+?)\*\*/g, "<b>$1</b>")
+    .replace(/(^|\s)\*(?!\s)(.+?)(?<!\s)\*(?=\s|$|[.,;:!?])/g, "$1<em>$2</em>")
+    .replace(/(^|\s)_(.+?)_(?=\s|$|[.,;:!?])/g, "$1<em>$2</em>");
+}
+
+function _isSepRow(cells) {
+  return cells.length >= 2 && cells.every((c) => /^:?-{2,}:?$/.test(c));
+}
+
+function _splitPipeRow(line) {
+  let s = line.trim();
+  if (s.startsWith("|")) s = s.slice(1);
+  if (s.endsWith("|")) s = s.slice(0, -1);
+  return s.split("|").map((c) => c.trim());
+}
+
 function md(text) {
   const lines = esc(text).split("\n");
-  let html = "", inList = false;
-  for (const l of lines) {
-    const item = l.match(/^\s*(?:-|\d+\.)\s+(.*)/);
+  let html = "", inList = false, tableRows = [];
+  const flushTable = () => {
+    if (!tableRows.length) return;
+    const cols = tableRows[0].length;
+    html += '<div class="tbl-wrap"><table>' + tableRows.map((cells, idx) => {
+      const tag = idx === 0 ? "th" : "td";
+      const norm = cells.length < cols
+        ? [...cells, ...Array(cols - cells.length).fill("")]
+        : cells.slice(0, cols);
+      return "<tr>" + norm.map((c) => `<${tag}>${inlineFmt(c)}</${tag}>`).join("") + "</tr>";
+    }).join("") + "</table></div>";
+    tableRows = [];
+  };
+  for (let idx = 0; idx < lines.length; idx++) {
+    const l = lines[idx];
+    const t = l.trim();
+    const nextT = (lines[idx + 1] || "").trim();
+    const startsPipe = t.startsWith("|") && t.slice(1).includes("|");
+    const contPipe = tableRows.length > 0 && t.startsWith("|");
+    const headerBeforeSep = !tableRows.length && t.includes("|") && nextT.includes("|") && _isSepRow(_splitPipeRow(nextT));
+    if (startsPipe || contPipe || headerBeforeSep) {
+      if (inList) { html += "</ul>"; inList = false; }
+      const cells = _splitPipeRow(t);
+      if (!_isSepRow(cells)) tableRows.push(cells);
+      continue;
+    }
+    flushTable();
+    const item = l.match(/^\s*(?:[-*]|\d+\.)\s+(.*)/);
     if (item && !inList) { html += "<ul>"; inList = true; }
     if (!item && inList) { html += "</ul>"; inList = false; }
-    const fmt = (item ? item[1] : l)
-      .replace(/\*\*(.+?)\*\*/g, "<b>$1</b>")
-      .replace(/(^|\s)_(.+?)_(?=\s|$|[.,])/g, "$1<em>$2</em>");
-    html += item ? `<li>${fmt}</li>` : fmt ? `<div>${fmt}</div>` : "<br>";
+    if (item) {
+      html += `<li>${inlineFmt(item[1])}</li>`;
+    } else if (/^#{1,4}\s+/.test(t)) {
+      html += `<h3>${inlineFmt(t.replace(/^#{1,4}\s+/, ""))}</h3>`;
+    } else if (/^-{3,}$/.test(t)) {
+      html += '<hr style="border:0;border-top:1px solid var(--line);margin:8px 0">';
+    } else {
+      html += t ? `<div>${inlineFmt(l)}</div>` : "<br>";
+    }
   }
-  return html + (inList ? "</ul>" : "");
+  if (inList) html += "</ul>";
+  flushTable();
+  return html;
 }
 
 /* ---------- tabs ---------- */
@@ -93,7 +156,7 @@ async function loadStatus() {
   }
 }
 
-/* ---------- chat ---------- */
+/* ---------- chat & saved question sessions ---------- */
 function addBubble(role, text, meta) {
   const d = document.createElement("div");
   d.className = "bubble " + (role === "user" ? "me" : "");
@@ -103,30 +166,266 @@ function addBubble(role, text, meta) {
   $("log").scrollTop = $("log").scrollHeight;
   return d;
 }
-async function loadHistory() {
+
+function showWelcomeBubble() {
+  $("log").innerHTML = "";
+  const greeting = authToken
+    ? `Welcome, **@${currentUser}**! Ask about any NSE stock, NIFTY 50, IPOs, or RBI policy — every question is automatically saved in your **Saved Questions** history.`
+    : "Ask about any NSE-listed company, NIFTY 50, sector rankings, or live internet news. Sign in anytime from the sidebar to keep private saved question threads.";
+  addBubble("assistant", greeting);
+}
+
+function renderSessionList(sessions) {
+  const box = $("session-list");
+  if (!sessions.length) {
+    box.innerHTML = '<p class="empty" style="font-size:12.5px;margin:6px 4px">No saved questions yet. Ask your first question!</p>';
+    return;
+  }
+  box.innerHTML = sessions.map((s) => {
+    const dt = s.updated_at ? new Date(s.updated_at).toLocaleDateString("en-IN", { day: "numeric", month: "short" }) : "";
+    const count = s.message_count ? `${Math.ceil(s.message_count / 2)} Q&A` : "Empty";
+    return `<div class="sess-item ${s.id === currentSessionId ? "on" : ""}" data-sid="${s.id}">
+      <div class="sess-title">${esc(s.title)}<span class="sess-meta">${esc([count, dt].filter(Boolean).join(" · "))}</span></div>
+      <button type="button" class="sess-del" data-del-sid="${s.id}" title="Delete conversation">×</button>
+    </div>`;
+  }).join("");
+}
+
+async function selectSession(sid) {
+  currentSessionId = sid;
   $("log").innerHTML = "";
   try {
-    const h = await api("/chat/history/" + encodeURIComponent(user()));
-    if (!h.length) {
-      addBubble("assistant", "Ask about any NSE-listed company, Nifty/Sensex, sector rankings, or top gainers. I'll pull live market data and explain it in plain language.");
+    const data = await api(`/chat/sessions/${encodeURIComponent(user())}/${sid}`);
+    if (!data.messages.length) {
+      showWelcomeBubble();
+    } else {
+      data.messages.forEach((m) => addBubble(m.role, m.content));
     }
-    h.forEach((m) => addBubble(m.role, m.content));
+    document.querySelectorAll(".sess-item").forEach((el) => el.classList.toggle("on", Number(el.dataset.sid) === sid));
   } catch (e) {
+    addBubble("assistant", "Could not load conversation: " + e.message);
+  }
+}
+
+async function loadHistory(selectLatest = true) {
+  try {
+    const sessions = await api("/chat/sessions/" + encodeURIComponent(user()));
+    if (selectLatest) {
+      if (sessions.length) {
+        currentSessionId = sessions[0].id;
+        renderSessionList(sessions);
+        await selectSession(currentSessionId);
+      } else {
+        currentSessionId = null;
+        renderSessionList([]);
+        showWelcomeBubble();
+      }
+    } else {
+      renderSessionList(sessions);
+    }
+  } catch (e) {
+    $("log").innerHTML = "";
     addBubble("assistant", "Could not load chat history: " + e.message);
   }
 }
+
+$("new-chat").addEventListener("click", async () => {
+  currentSessionId = null;
+  document.querySelectorAll(".sess-item").forEach((el) => el.classList.remove("on"));
+  showWelcomeBubble();
+  $("msg").focus();
+});
+
+$("session-list").addEventListener("click", async (e) => {
+  const delBtn = e.target.closest("[data-del-sid]");
+  if (delBtn) {
+    e.stopPropagation();
+    const sid = Number(delBtn.dataset.delSid);
+    await api(`/chat/sessions/${encodeURIComponent(user())}/${sid}`, { method: "DELETE" });
+    await loadHistory(currentSessionId === sid);
+    return;
+  }
+  const item = e.target.closest("[data-sid]");
+  if (item) selectSession(Number(item.dataset.sid));
+});
+const _FILLER_WORDS = new Set([
+  "should", "i", "we", "invest", "investing", "in", "into", "buy", "buying", "sell", "selling",
+  "hold", "analyze", "analyse", "analysis", "check", "tell", "me", "us", "about", "what", "is",
+  "are", "the", "a", "an", "current", "live", "latest", "recent", "price", "quote", "value",
+  "share", "shares", "stock", "stocks", "company", "of", "for", "on", "at", "right", "now",
+  "today", "good", "bad", "worth", "it", "news", "headlines", "sentiment", "add", "remove",
+  "delete", "to", "from", "my", "our", "watchlist", "portfolio", "holdings", "how", "doing",
+  "performing", "give", "show", "get", "view", "views", "opinion", "can", "you", "please",
+]);
+const _ACRONYMS = new Set(["TCS", "SBI", "ITC", "HUL", "HAL", "BEL", "BHEL", "ONGC", "NTPC", "INFY", "LT", "L&T", "IRCTC", "VBL", "M&M"]);
+const _SECTORS = ["banking", "it", "tech", "software", "pharma", "healthcare", "auto", "automobile", "fmcg", "consumer", "energy", "oil", "power", "metals", "steel", "defence", "defense", "telecom", "realty", "utilities", "industrials"];
+
+function _fmtEntity(raw) {
+  return raw.trim().split(/\s+/).map((w) => {
+    const up = w.toUpperCase();
+    if (_ACRONYMS.has(up) || up.endsWith(".NS") || up.endsWith(".BO") || (w === up && w.length <= 5)) return up;
+    return w.charAt(0).toUpperCase() + w.slice(1).toLowerCase();
+  }).join(" ");
+}
+
+function _extractCompany(text) {
+  const cleaned = text.replace(/[?!.,;:'"()]/g, " ").trim();
+  const kept = cleaned.split(/\s+/).filter((w) => w && !_FILLER_WORDS.has(w.toLowerCase()));
+  if (!kept.length || kept.length > 4) return "";
+  return _fmtEntity(kept.join(" "));
+}
+
+function loadingStepsFor(text) {
+  const low = text.toLowerCase().trim();
+  const shortQ = text.trim().length > 48 ? text.trim().slice(0, 45) + "…" : text.trim();
+
+  // 1. Compare two companies
+  const cmpMatch = text.match(/(?:compare\s+)?([a-z0-9.& -]+?)\s+(?:vs\.?|versus|and|with)\s+([a-z0-9.& -]+?)[?.!]*$/i);
+  if ((/\b(compare|vs\.?|versus)\b/i.test(low)) && cmpMatch) {
+    const a = _extractCompany(cmpMatch[1]) || _fmtEntity(cmpMatch[1]);
+    const b = _extractCompany(cmpMatch[2]) || _fmtEntity(cmpMatch[2]);
+    return [
+      `Pulling live NSE quotes & fundamentals for ${a} vs ${b}…`,
+      `Comparing P/E, ROE, technical indicators & risk scores for ${a} and ${b}…`,
+      `Drafting side-by-side comparison for ${a} vs ${b}…`,
+    ];
+  }
+
+  // 2. Watchlist actions
+  if (low.includes("watchlist")) {
+    const sym = _extractCompany(text);
+    if ((low.includes("add") || low.includes("remove")) && sym) {
+      return [`Validating ${sym} on NSE & updating your watchlist…`];
+    }
+    return ["Fetching live NSE prices & daily changes for your watchlist…"];
+  }
+
+  // 3. Portfolio
+  if (low.includes("portfolio") || low.includes("holding")) {
+    return [
+      "Fetching live market prices for your portfolio holdings…",
+      "Calculating total portfolio value & unrealized P/L…",
+    ];
+  }
+
+  // 4. NIFTY 50 stock list
+  if (low.includes("nifty") && /\b(stock|stocks|top|list|constituent|companies|10|50)\b/.test(low) && !low.includes("how is")) {
+    return [
+      "Screening live NIFTY 50 constituents by market cap & price…",
+      "Compiling live NIFTY 50 prices, % changes & P/E multiples…",
+      "Formatting NIFTY 50 leaderboard…",
+    ];
+  }
+
+  // 5. Market movers / gainers / losers / breadth
+  if (/\b(gainer|gainers|loser|losers|mover|movers|most active|breadth)\b/.test(low)) {
+    const focus = low.includes("loser") ? "top losers" : low.includes("gainer") ? "top gainers" : "market movers";
+    return [
+      `Scanning 3,600+ live NSE stocks for today's ${focus}…`,
+      "Computing NSE market breadth & high-turnover leaders…",
+    ];
+  }
+
+  // 6. Sector ranking
+  const sec = _SECTORS.find((s) => new RegExp(`\\b${s}\\b`, "i").test(low));
+  if (sec && /\b(top|best|rank|sector|stocks|leaders)\b/.test(low)) {
+    return [
+      `Screening leading NSE ${sec.toUpperCase()} sector stocks…`,
+      `Scoring fundamentals & technicals across ${sec.toUpperCase()} peers…`,
+      `Ranking top ${sec.toUpperCase()} picks for your profile…`,
+    ];
+  }
+
+  // 7. Market overview / indices / macro
+  if (/\b(market|nifty|sensex|vix|global|usd|inr|gold|crude)\b/.test(low) && !_extractCompany(text.replace(/\b(nifty|sensex|market|gold|crude|usd|inr)\b/gi, ""))) {
+    return [
+      "Checking live NIFTY 50, SENSEX, BANK NIFTY & global macro cues…",
+      "Summarizing live market pulse & index movements…",
+    ];
+  }
+
+  // 8. Live Internet / Macro / IPO / Policy / Corporate Event search
+  if (/\b(ipo|ipos|rbi|repo|sebi|budget|inflation|gdp|fii|dii|buyback|split|bonus|why did|search|internet|web)\b/.test(low)) {
+    return [
+      `Searching the live internet for "${shortQ}"…`,
+      "Reading live web & news sources…",
+      "Synthesizing answer with source links…",
+    ];
+  }
+
+  // 9. Company news & sentiment
+  if (/\b(news|headline|headlines|sentiment|update|updates)\b/.test(low)) {
+    const sym = _extractCompany(text) || "the company";
+    return [
+      `Scanning latest financial headlines for ${sym}…`,
+      `Scoring news sentiment & key catalysts for ${sym}…`,
+    ];
+  }
+
+  // 10. Specific stock analysis / investment / technical / price question
+  const company = _extractCompany(text);
+  if (company && /\b(invest|buy|sell|hold|price|analyze|analyse|pe|roe|rsi|macd|chart|score|fundamental|technical|about|target|dividend)\b/.test(low)) {
+    return [
+      `Fetching live NSE quote & 2-year price history for ${company}…`,
+      `Computing P/E, ROE, RSI, MACD & risk-adjusted score for ${company}…`,
+      `Preparing plain-language analysis for ${company}…`,
+    ];
+  }
+  if (company && company.split(" ").length <= 3) {
+    return [
+      `Looking up live NSE data & fundamentals for ${company}…`,
+      `Analyzing technicals & valuation for ${company}…`,
+    ];
+  }
+
+  // 11. Open-ended / internet research question — echo their exact topic
+  return [
+    `Searching live market & internet sources for "${shortQ}"…`,
+    "Reading top sources & preparing plain-language answer…",
+  ];
+}
+
+function addWaitBubble(steps) {
+  const d = document.createElement("div");
+  d.className = "bubble wait-bubble";
+  d.innerHTML = `<span class="pulse-dot"></span><span class="wait-text">${esc(steps[0])}</span>`;
+  $("log").appendChild(d);
+  $("log").scrollTop = $("log").scrollHeight;
+  let i = 0;
+  const timer = steps.length > 1 ? setInterval(() => {
+    i = Math.min(i + 1, steps.length - 1);
+    const span = d.querySelector(".wait-text");
+    if (span) span.textContent = steps[i];
+  }, 1900) : null;
+  return {
+    stop() {
+      if (timer) clearInterval(timer);
+      d.remove();
+    },
+  };
+}
+
 async function send(text) {
   if (!text) return;
   addBubble("user", text);
-  const wait = addBubble("assistant", "_Fetching live market data…_");
+  const wait = addWaitBubble(loadingStepsFor(text));
   try {
-    const r = await api("/chat", { method: "POST", body: JSON.stringify({ username: user(), message: text }) });
-    wait.remove();
+    const r = await api("/chat", {
+      method: "POST",
+      body: JSON.stringify({ username: user(), message: text, session_id: currentSessionId }),
+    });
+    wait.stop();
+    if (r.session_id) currentSessionId = r.session_id;
     addBubble("assistant", r.reply, r.tools_used && r.tools_used.length ? "Used: " + [...new Set(r.tools_used)].join(", ") : "");
-  } catch (e) { wait.remove(); addBubble("assistant", "Could not get an answer: " + e.message); }
+    loadHistory(false);
+  } catch (e) { wait.stop(); addBubble("assistant", "Could not get an answer: " + e.message); }
 }
 $("chatform").addEventListener("submit", (e) => { e.preventDefault(); const t = $("msg").value.trim(); $("msg").value = ""; send(t); });
 $("chips").addEventListener("click", (e) => e.target.tagName === "BUTTON" && send(e.target.textContent));
+$("clear-chat").addEventListener("click", async () => {
+  await api("/chat/history/" + encodeURIComponent(user()), { method: "DELETE" });
+  loadHistory();
+});
 
 /* ---------- live market pulse ---------- */
 let marketLoaded = false;
@@ -139,7 +438,7 @@ async function loadMarket(force = false) {
     const [ov, mv] = await Promise.all([api("/market/overview"), api("/market/movers")]);
     marketLoaded = true;
     const ms = ov.market_status;
-    $("mkt-sub").textContent = `NSE ${ms.status} (${ms.ist_time}) · Live batch feed from Yahoo Finance`;
+    $("mkt-sub").textContent = `NSE ${ms.status} (${ms.ist_time}) · ${mv.source || "Live Yahoo Finance feed"}`;
 
     const cardHtml = (items, clickable = false) => `<div class="cards-grid">${items.map((x) => `
       <div class="stat-card" ${clickable ? `data-sym="${esc(x.symbol)}"` : ""}>
@@ -526,12 +825,106 @@ $("profform").addEventListener("submit", async (e) => {
   }
 });
 
-$("username").addEventListener("change", () => {
-  localStorage.setItem("user", user());
-  loadHistory();
+/* ---------- authentication modal & session lifecycle ---------- */
+let authMode = "login";
+
+function updateAccountUI() {
+  const authed = Boolean(authToken && currentUser !== "demo");
+  $("acct-dot").className = "acct-dot" + (authed ? " authed" : "");
+  $("acct-label").textContent = authed ? "Signed in (JWT)" : "Guest workspace";
+  $("acct-name").textContent = authed ? "@" + currentUser : "demo";
+  $("open-auth").style.display = authed ? "none" : "";
+  $("logout-btn").style.display = authed ? "" : "none";
+}
+
+function setAuthState(token, uname) {
+  authToken = token || "";
+  currentUser = (uname || "demo").toLowerCase();
+  currentSessionId = null;
+  if (authToken) {
+    localStorage.setItem("auth_token", authToken);
+    localStorage.setItem("auth_user", currentUser);
+  } else {
+    localStorage.removeItem("auth_token");
+    localStorage.removeItem("auth_user");
+  }
+  updateAccountUI();
+}
+
+function clearAuthState() {
+  setAuthState("", "demo");
+}
+
+function reloadActiveWorkspace() {
+  loadHistory(true);
   if (activeTab === "watch") loadWatch();
   if (activeTab === "port") loadPort();
   if (activeTab === "profile") loadProfile();
+}
+
+function setAuthTab(mode) {
+  authMode = mode;
+  document.querySelectorAll("#auth-tabs button").forEach((b) => b.classList.toggle("on", b.dataset.mode === mode));
+  $("auth-submit").textContent = mode === "register" ? "Create Account & Sign In" : "Login";
+  $("auth-pass").autocomplete = mode === "register" ? "new-password" : "current-password";
+  $("auth-err").textContent = "";
+}
+
+function openAuthModal(mode = "login", errMsg = "") {
+  setAuthTab(mode);
+  $("auth-err").textContent = errMsg;
+  $("auth-modal").hidden = false;
+  $("auth-user").focus();
+}
+
+function closeAuthModal() {
+  $("auth-modal").hidden = true;
+  $("auth-form").reset();
+  $("auth-err").textContent = "";
+}
+
+$("open-auth").addEventListener("click", () => openAuthModal("login"));
+$("close-auth").addEventListener("click", closeAuthModal);
+$("auth-modal").addEventListener("click", (e) => { if (e.target === $("auth-modal")) closeAuthModal(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("auth-modal").hidden) closeAuthModal(); });
+$("auth-tabs").addEventListener("click", (e) => { if (e.target.dataset.mode) setAuthTab(e.target.dataset.mode); });
+
+$("auth-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  $("auth-err").textContent = "";
+  const uname = $("auth-user").value.trim().toLowerCase();
+  const pw = $("auth-pass").value;
+  const endpoint = authMode === "register" ? "/auth/register" : "/auth/login";
+  try {
+    const res = await api(endpoint, { method: "POST", body: JSON.stringify({ username: uname, password: pw }) });
+    setAuthState(res.token, res.user.username);
+    closeAuthModal();
+    reloadActiveWorkspace();
+  } catch (err) {
+    $("auth-err").textContent = err.message;
+  }
 });
-$("username").value = localStorage.getItem("user") || "demo";
-loadStatus(); loadTape(); loadHistory(); setInterval(loadTape, 120000);
+
+$("logout-btn").addEventListener("click", () => {
+  clearAuthState();
+  reloadActiveWorkspace();
+});
+
+async function bootstrap() {
+  loadStatus();
+  loadTape();
+  setInterval(loadTape, 120000);
+  if (authToken) {
+    try {
+      const me = await api("/auth/me");
+      setAuthState(authToken, me.user.username);
+    } catch {
+      clearAuthState();
+    }
+  } else {
+    clearAuthState();
+  }
+  loadHistory(true);
+}
+
+bootstrap();

@@ -1,4 +1,4 @@
-"""Live Indian & global market data via Yahoo Finance (NSE symbols end in .NS)."""
+"""Live Indian & global market data via Yahoo Finance & NSE Screener (NSE symbols end in .NS)."""
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone, timedelta
 import math
@@ -11,6 +11,7 @@ from .config import CACHE_TTL_SECONDS
 
 IST = timezone(timedelta(hours=5, minutes=30))
 
+# Common spoken-name -> NSE ticker shortcuts (any other company is resolved dynamically via Yahoo Search)
 ALIASES = {
     "tcs": "TCS.NS", "tata consultancy": "TCS.NS", "infosys": "INFY.NS", "infy": "INFY.NS",
     "wipro": "WIPRO.NS", "hcl tech": "HCLTECH.NS", "hcltech": "HCLTECH.NS",
@@ -39,6 +40,7 @@ ALIASES = {
     "nifty": "^NSEI", "nifty 50": "^NSEI", "sensex": "^BSESN", "bank nifty": "^NSEBANK",
 }
 
+# Fallback constituent lists (only used if live Yahoo Finance Screener is unreachable)
 SECTORS = {
     "banking": ["HDFCBANK.NS", "ICICIBANK.NS", "SBIN.NS", "KOTAKBANK.NS", "AXISBANK.NS", "INDUSINDBK.NS", "BANKBARODA.NS"],
     "it": ["TCS.NS", "INFY.NS", "WIPRO.NS", "HCLTECH.NS", "TECHM.NS", "LTIM.NS"],
@@ -50,22 +52,35 @@ SECTORS = {
     "defence": ["HAL.NS", "BEL.NS", "BHEL.NS", "MAZDOCK.NS"],
 }
 
+# Maps user-friendly sector names to Yahoo Finance's official EquityQuery sector taxonomy
+YF_SECTORS = {
+    "banking": "Financial Services",
+    "it": "Technology",
+    "pharma": "Healthcare",
+    "auto": "Consumer Cyclical",
+    "fmcg": "Consumer Defensive",
+    "energy": "Energy",
+    "metals": "Basic Materials",
+    "industrials": "Industrials",
+    "utilities": "Utilities",
+    "telecom": "Communication Services",
+    "realty": "Real Estate",
+}
+
 SECTOR_WORDS = {
-    "bank": "banking", "banking": "banking", "banks": "banking",
-    "it": "it", "tech": "it", "software": "it",
+    "bank": "banking", "banking": "banking", "banks": "banking", "finance": "banking", "financial": "banking",
+    "it": "it", "tech": "it", "software": "it", "technology": "it",
     "pharma": "pharma", "healthcare": "pharma",
     "auto": "auto", "automobile": "auto", "automobiles": "auto",
     "fmcg": "fmcg", "consumer": "fmcg",
-    "energy": "energy", "oil": "energy", "power": "energy",
-    "metal": "metals", "metals": "metals", "steel": "metals",
+    "energy": "energy", "oil": "energy",
+    "metal": "metals", "metals": "metals", "steel": "metals", "materials": "metals",
     "defence": "defence", "defense": "defence",
+    "industrial": "industrials", "industrials": "industrials",
+    "utilities": "utilities", "power": "utilities",
+    "telecom": "telecom", "communication": "telecom",
+    "realty": "realty", "realestate": "realty",
 }
-
-TICKER_TAPE = [
-    "^NSEI", "^BSESN", "^NSEBANK", "^INDIAVIX", "INR=X", "GC=F",
-    "RELIANCE.NS", "TCS.NS", "HDFCBANK.NS", "INFY.NS", "ICICIBANK.NS",
-    "BHARTIARTL.NS", "ITC.NS", "SBIN.NS", "LT.NS",
-]
 
 INDIAN_INDICES = [
     ("^NSEI", "NIFTY 50"),
@@ -85,15 +100,18 @@ GLOBAL_MACRO = [
     ("BZ=F", "BRENT CRUDE"),
 ]
 
-NIFTY_UNIVERSE = sorted({
-    "RELIANCE.NS", "TCS.NS", "HDFCBANK.NS", "INFY.NS", "ICICIBANK.NS", "BHARTIARTL.NS",
-    "SBIN.NS", "ITC.NS", "LT.NS", "AXISBANK.NS", "KOTAKBANK.NS", "BAJFINANCE.NS",
-    "HINDUNILVR.NS", "ASIANPAINT.NS", "MARUTI.NS", "M&M.NS", "SUNPHARMA.NS", "CIPLA.NS",
-    "WIPRO.NS", "HCLTECH.NS", "TECHM.NS", "TITAN.NS", "TATASTEEL.NS", "JSWSTEEL.NS",
-    "HINDALCO.NS", "ADANIENT.NS", "ADANIPORTS.NS", "NTPC.NS", "POWERGRID.NS", "ONGC.NS",
-    "COALINDIA.NS", "ETERNAL.NS", "HAL.NS", "BEL.NS", "TRENT.NS", "ULTRACEMCO.NS",
-    "NESTLEIND.NS", "BAJAJ-AUTO.NS", "DRREDDY.NS", "VBL.NS",
-})
+NIFTY_50_SYMBOLS = {
+    "RELIANCE.NS", "TCS.NS", "HDFCBANK.NS", "BHARTIARTL.NS", "ICICIBANK.NS",
+    "INFY.NS", "SBIN.NS", "ITC.NS", "HINDUNILVR.NS", "LT.NS",
+    "BAJFINANCE.NS", "HCLTECH.NS", "SUNPHARMA.NS", "MARUTI.NS", "NTPC.NS",
+    "KOTAKBANK.NS", "M&M.NS", "AXISBANK.NS", "ULTRACEMCO.NS", "TITAN.NS",
+    "ONGC.NS", "ADANIPORTS.NS", "POWERGRID.NS", "TATASTEEL.NS", "ADANIENT.NS",
+    "COALINDIA.NS", "BAJAJFINSV.NS", "JSWSTEEL.NS", "TRENT.NS", "BEL.NS",
+    "ETERNAL.NS", "JIOFIN.NS", "NESTLEIND.NS", "GRASIM.NS", "HINDALCO.NS",
+    "SBILIFE.NS", "HDFCLIFE.NS", "BAJAJ-AUTO.NS", "TECHM.NS", "WIPRO.NS",
+    "CIPLA.NS", "DRREDDY.NS", "EICHERMOT.NS", "TATACONSUM.NS", "APOLLOHOSP.NS",
+    "SHRIRAMFIN.NS", "HEROMOTOCO.NS", "INDUSINDBK.NS", "INDIGO.NS", "MAXHEALTH.NS",
+}
 
 # Thread-safe in-memory cache
 _cache: dict = {}
@@ -101,7 +119,7 @@ _cache_lock = threading.Lock()
 
 # Known symbol roots (without exchange suffix) for strict bare-word matching
 _KNOWN_SYMBOLS: set = set()
-for _sym in (list(ALIASES.values()) + [t for tickers in SECTORS.values() for t in tickers] + NIFTY_UNIVERSE):
+for _sym in (list(ALIASES.values()) + [t for tickers in SECTORS.values() for t in tickers]):
     _KNOWN_SYMBOLS.add(_sym.replace(".NS", "").replace(".BO", "").replace("^", ""))
 
 
@@ -124,8 +142,15 @@ def cached(key, fn, ttl=CACHE_TTL_SECONDS):
         if hit and time.time() - hit[0] < ttl:
             return hit[1]
     value = fn()
-    with _cache_lock:
-        _cache[key] = (time.time(), value)
+    # Do not cache empty lists/dicts/DataFrames caused by transient upstream throttling
+    is_empty = (
+        value is None
+        or (isinstance(value, (list, dict)) and len(value) == 0)
+        or (isinstance(value, pd.DataFrame) and value.empty)
+    )
+    if not is_empty:
+        with _cache_lock:
+            _cache[key] = (time.time(), value)
     return value
 
 
@@ -167,6 +192,7 @@ def resolve_symbol(text: str) -> str:
 def _search_nse_symbol(query: str) -> str | None:
     """Look up an NSE/BSE equity symbol via Yahoo Finance Search (cached)."""
     key = ("search_sym", query.strip().lower())
+
     def _do():
         try:
             quotes = yf.Search(query, max_results=6).quotes or []
@@ -177,6 +203,7 @@ def _search_nse_symbol(query: str) -> str | None:
             return bo[0] if bo else None
         except Exception:
             return None
+
     return cached(key, _do, ttl=3600)
 
 
@@ -212,7 +239,7 @@ _CHAT_NOISE = {s.lower() for s in STOPWORDS} | {
     "please", "share", "shares", "company", "doing", "on", "views", "view", "worth",
     "buying", "selling", "at", "vs", "or", "one", "better", "remove", "from", "holdings",
     "hi", "hello", "hey", "whom", "whose", "they", "them", "their", "we", "us", "our",
-    "he", "she", "it", "its", "this", "that", "these", "those", "any", "live", "please",
+    "he", "she", "it", "its", "this", "that", "these", "those", "any", "live",
     "fundamental", "fundamentals", "technical", "technicals", "score", "verdict", "details",
     "summary", "performance", "pulse", "global", "cues", "india", "indian", "nse", "bse",
     "pe", "roe", "eps", "rsi", "sma", "ema", "macd", "usd", "inr", "gold", "crude",
@@ -221,14 +248,7 @@ _CHAT_NOISE = {s.lower() for s in STOPWORDS} | {
 
 
 def find_symbols(text: str) -> list[str]:
-    """Pull company mentions out of free text (used by the offline fallback).
-
-    1. Multi-word aliases are matched first.
-    2. Explicit .NS / .BO suffixed tickers are matched.
-    3. Bare uppercase words matching known ticker roots are matched.
-    4. If still needed (or for multi-company compare), remaining candidate keywords
-       are dynamically resolved against Yahoo Finance (with negative caching).
-    """
+    """Pull company mentions out of free text (used by the offline fallback)."""
     low = text.lower()
     found: list[tuple[int, str]] = []
     matched_spans: list[tuple[int, int]] = []
@@ -265,7 +285,6 @@ def find_symbols(text: str) -> list[str]:
             cand = m.group()
             if len(cand) < 3 or cand.lower() in _CHAT_NOISE or cand.isdigit():
                 continue
-            # Check direct .NS first (cached), then Yahoo equity search (cached)
             resolved = _resolve_candidate_cached(cand)
             if resolved:
                 found.append((m.start(), resolved))
@@ -279,6 +298,7 @@ def find_symbols(text: str) -> list[str]:
 
 def _resolve_candidate_cached(cand: str) -> str | None:
     key = ("cand_sym", cand.lower())
+
     def _lookup():
         test_sym = resolve_symbol(cand)
         try:
@@ -297,6 +317,7 @@ def _resolve_candidate_cached(cand: str) -> str | None:
         except Exception:
             pass
         return None
+
     return cached(key, _lookup, ttl=1800)
 
 
@@ -414,7 +435,6 @@ def _batch_quotes(symbols: list[str]) -> dict[str, dict]:
                 if q:
                     out[symbols[0]] = q
                 return out
-            # MultiIndex columns: (Ticker, Field) when group_by='ticker'
             cols_lv0 = set(raw.columns.get_level_values(0))
             for sym in symbols:
                 if sym in cols_lv0:
@@ -428,28 +448,91 @@ def _batch_quotes(symbols: list[str]) -> dict[str, dict]:
     return cached(key, _fetch, ttl=CACHE_TTL_SECONDS)
 
 
+def _screen_nse(sort_field: str = "intradaymarketcap", sort_asc: bool = False,
+                size: int = 25, min_mcap: float | None = 10_000_000_000,
+                sector: str | None = None) -> list[dict]:
+    """Query live NSE equities dynamically via Yahoo Finance Screener (3,600+ listed stocks)."""
+    key = ("screen", sort_field, sort_asc, size, min_mcap, sector)
+
+    def _fetch():
+        filters = [
+            yf.EquityQuery("eq", ["region", "in"]),
+            yf.EquityQuery("eq", ["exchange", "NSI"]),
+        ]
+        if min_mcap:
+            filters.append(yf.EquityQuery("gt", ["intradaymarketcap", min_mcap]))
+        if sector:
+            filters.append(yf.EquityQuery("eq", ["sector", sector]))
+        q = yf.EquityQuery("and", filters)
+        try:
+            res = yf.screen(q, sortField=sort_field, sortAsc=sort_asc, size=size) or {}
+            rows = []
+            for item in res.get("quotes", []):
+                sym = item.get("symbol")
+                price = _clean_num(item.get("regularMarketPrice"), 2)
+                chg_pct = _clean_num(item.get("regularMarketChangePercent"), 2)
+                if not sym or price is None or chg_pct is None:
+                    continue
+                rows.append({
+                    "symbol": sym,
+                    "short": sym.replace(".NS", "").replace(".BO", ""),
+                    "name": item.get("shortName") or item.get("longName") or sym,
+                    "price": price,
+                    "change": _clean_num(item.get("regularMarketChange"), 2) or 0.0,
+                    "change_pct": chg_pct,
+                    "volume": _clean_num(item.get("regularMarketVolume"), 0),
+                    "market_cap": _clean_num(item.get("marketCap"), 0),
+                    "pe": _clean_num(item.get("trailingPE"), 2),
+                })
+            return rows
+        except Exception:
+            return []
+
+    return cached(key, _fetch, ttl=CACHE_TTL_SECONDS)
+
+
+def live_sector_symbols(sector_key: str, limit: int = 7) -> list[str]:
+    """Fetch top NSE symbols for a sector dynamically via Yahoo Screener, falling back to SECTORS."""
+    yf_sec = YF_SECTORS.get(sector_key)
+    if yf_sec:
+        rows = _screen_nse(sort_field="intradaymarketcap", sort_asc=False, size=limit, min_mcap=None, sector=yf_sec)
+        if rows:
+            return [r["symbol"] for r in rows]
+    return SECTORS.get(sector_key, [])[:limit]
+
+
 def ticker_tape() -> list[dict]:
-    """Fetch all ticker-tape prices concurrently in one batch."""
-    quotes = _batch_quotes(TICKER_TAPE)
+    """Live indices + macro + top 10 live NSE stocks by market cap from Yahoo Screener."""
+    base_syms = [
+        ("^NSEI", "NIFTY 50"),
+        ("^BSESN", "SENSEX"),
+        ("^NSEBANK", "NIFTY BANK"),
+        ("^INDIAVIX", "INDIA VIX"),
+        ("INR=X", "USD/INR"),
+        ("GC=F", "GOLD"),
+    ]
+    quotes = _batch_quotes([s for s, _ in base_syms])
     out = []
-    label_map = {
-        "^NSEI": "NIFTY 50",
-        "^BSESN": "SENSEX",
-        "^NSEBANK": "NIFTY BANK",
-        "^INDIAVIX": "INDIA VIX",
-        "INR=X": "USD/INR",
-        "GC=F": "GOLD",
-    }
-    for s in TICKER_TAPE:
-        q = quotes.get(s)
+    for sym, label in base_syms:
+        q = quotes.get(sym)
         if q:
             out.append({
-                "symbol": label_map.get(s, s.replace(".NS", "")),
-                "raw_symbol": s,
+                "symbol": label,
+                "raw_symbol": sym,
                 "price": q["price"],
                 "change": q["change"],
                 "change_pct": q["change_pct"],
             })
+
+    leaders = _screen_nse(sort_field="intradaymarketcap", sort_asc=False, size=10, min_mcap=None)
+    for row in leaders:
+        out.append({
+            "symbol": row["short"],
+            "raw_symbol": row["symbol"],
+            "price": row["price"],
+            "change": row["change"],
+            "change_pct": row["change_pct"],
+        })
     return out
 
 
@@ -474,55 +557,141 @@ def market_overview() -> dict:
 
 
 def market_movers(limit: int = 6) -> dict:
-    """Live top gainers, top losers, most active stocks, breadth, and sector performance across Nifty leaders."""
-    sector_syms = {s for syms in SECTORS.values() for s in syms}
-    universe = sorted(set(NIFTY_UNIVERSE) | sector_syms)
-    quotes = _batch_quotes(universe)
+    """Live NSE top gainers, top losers, most active, breadth (top 100), and sector performance with anti-throttle batching."""
+    # Limit concurrency to 2 screener requests at a time so Yahoo never rate-limits parallel calls
+    with ThreadPoolExecutor(max_workers=2) as ex:
+        f_top100 = ex.submit(_screen_nse, "intradaymarketcap", False, 100, None, None)
+        f_gainers = ex.submit(_screen_nse, "percentchange", False, limit, 10_000_000_000, None)
+        f_losers = ex.submit(_screen_nse, "percentchange", True, limit, 10_000_000_000, None)
+        f_active = ex.submit(_screen_nse, "dayvolume", False, limit, 10_000_000_000, None)
+        top100 = f_top100.result()
+        gainers = f_gainers.result()
+        losers = f_losers.result()
+        active = f_active.result()
 
-    nifty_rows = []
-    advances = declines = unchanged = 0
-    for sym in NIFTY_UNIVERSE:
-        q = quotes.get(sym)
-        if not q:
-            continue
-        nifty_rows.append({**q, "short": sym.replace(".NS", "")})
-        if q["change_pct"] > 0:
-            advances += 1
-        elif q["change_pct"] < 0:
-            declines += 1
-        else:
-            unchanged += 1
+    # Single batched yf.download across sector leaders (1 HTTP call instead of 11 screener calls)
+    all_sec_syms = sorted({s for syms in SECTORS.values() for s in syms})
+    sec_quotes = _batch_quotes(all_sec_syms)
 
-    gainers = sorted(nifty_rows, key=lambda r: r["change_pct"], reverse=True)[:limit]
-    losers = sorted(nifty_rows, key=lambda r: r["change_pct"])[:limit]
-    active = sorted(
-        [r for r in nifty_rows if r.get("volume") is not None],
-        key=lambda r: r["volume"] * r["price"],
-        reverse=True,
-    )[:limit]
+    # Fallback pool if Yahoo Screener transiently throttled any of top100/gainers/losers/active
+    fallback_pool = [
+        {**q, "short": sym.replace(".NS", ""), "name": sym.replace(".NS", "")}
+        for sym, q in sec_quotes.items()
+    ]
+    breadth_pool = top100 if top100 else fallback_pool
+    if not gainers and breadth_pool:
+        gainers = sorted(breadth_pool, key=lambda r: r["change_pct"], reverse=True)[:limit]
+    if not losers and breadth_pool:
+        losers = sorted(breadth_pool, key=lambda r: r["change_pct"])[:limit]
+    if not active and breadth_pool:
+        active = sorted(
+            [r for r in breadth_pool if r.get("volume") is not None],
+            key=lambda r: (r.get("volume") or 0) * r["price"],
+            reverse=True,
+        )[:limit]
 
     sectors = []
-    for sec, syms in SECTORS.items():
-        sec_quotes = [quotes[s] for s in syms if s in quotes]
-        if not sec_quotes:
+    for sec_key, syms in SECTORS.items():
+        sq = [sec_quotes[s] for s in syms if s in sec_quotes]
+        if not sq:
             continue
-        avg_chg = round(sum(q["change_pct"] for q in sec_quotes) / len(sec_quotes), 2)
-        top_sym = max(sec_quotes, key=lambda q: q["change_pct"])
+        avg_chg = round(sum(q["change_pct"] for q in sq) / len(sq), 2)
+        leader = max(sq, key=lambda q: q["change_pct"])
         sectors.append({
-            "sector": sec,
+            "sector": sec_key,
             "avg_change_pct": avg_chg,
-            "advances": sum(1 for q in sec_quotes if q["change_pct"] > 0),
-            "count": len(sec_quotes),
-            "leader": top_sym["symbol"].replace(".NS", ""),
-            "leader_change_pct": top_sym["change_pct"],
+            "advances": sum(1 for q in sq if q["change_pct"] > 0),
+            "count": len(sq),
+            "leader": leader["symbol"].replace(".NS", ""),
+            "leader_change_pct": leader["change_pct"],
         })
     sectors.sort(key=lambda s: s["avg_change_pct"], reverse=True)
 
+    advances = sum(1 for r in breadth_pool if r["change_pct"] > 0)
+    declines = sum(1 for r in breadth_pool if r["change_pct"] < 0)
+    unchanged = len(breadth_pool) - advances - declines
+
     return {
         "market_status": nse_market_status(),
-        "breadth": {"advances": advances, "declines": declines, "unchanged": unchanged, "total": len(nifty_rows)},
+        "source": "Live Yahoo Finance NSE Screener (3,600+ NSE stocks)",
+        "breadth": {"advances": advances, "declines": declines, "unchanged": unchanged, "total": len(breadth_pool)},
         "gainers": gainers,
         "losers": losers,
         "most_active": active,
         "sectors": sectors,
+    }
+
+
+def nifty50_stocks(limit: int = 10, sort_by: str = "market_cap") -> dict:
+    """Live quotes, market cap (in Cr), P/E, and % change for NIFTY 50 constituents."""
+    cap = max(1, min(int(limit), 50))
+    pool = _screen_nse(sort_field="intradaymarketcap", sort_asc=False, size=150, min_mcap=None, sector=None)
+    by_sym = {r["symbol"]: r for r in pool if r["symbol"] in NIFTY_50_SYMBOLS}
+
+    missing = sorted(NIFTY_50_SYMBOLS - set(by_sym))
+    if missing:
+        extra = _batch_quotes(missing)
+        for sym, q in extra.items():
+            by_sym[sym] = {
+                "symbol": sym,
+                "short": sym.replace(".NS", ""),
+                "name": sym.replace(".NS", ""),
+                "price": q["price"],
+                "change": q["change"],
+                "change_pct": q["change_pct"],
+                "volume": q.get("volume"),
+                "market_cap": None,
+                "pe": None,
+            }
+
+    rows = []
+    for r in by_sym.values():
+        mcap = r.get("market_cap")
+        rows.append({
+            **r,
+            "market_cap_cr": round(mcap / 1e7, 1) if mcap else None,
+        })
+
+    sb = (sort_by or "market_cap").lower().strip()
+    if sb in ("gainers", "change_pct", "top_gainers"):
+        rows.sort(key=lambda r: r.get("change_pct") or -999, reverse=True)
+    elif sb in ("losers", "top_losers"):
+        rows.sort(key=lambda r: r.get("change_pct") if r.get("change_pct") is not None else 999)
+    elif sb in ("volume", "active"):
+        rows.sort(key=lambda r: r.get("volume") or 0, reverse=True)
+    else:
+        rows.sort(key=lambda r: r.get("market_cap") or 0, reverse=True)
+
+    return {
+        "index": "NIFTY 50",
+        "market_status": nse_market_status(),
+        "sort_by": sb,
+        "count": min(cap, len(rows)),
+        "stocks": rows[:cap],
+    }
+
+
+def screen_nse_stocks(limit: int = 10, sort_by: str = "market_cap", sector: str = "") -> dict:
+    """Screen live NSE stocks (all 3,600+ listed equities) by market_cap, gainers, losers, or volume."""
+    cap = max(1, min(int(limit), 50))
+    sec_key = SECTOR_WORDS.get(sector.lower().strip(), sector.lower().strip()) if sector else ""
+    yf_sec = YF_SECTORS.get(sec_key) if sec_key else None
+    sb = (sort_by or "market_cap").lower().strip()
+    if sb in ("gainers", "change_pct"):
+        sf, asc = "percentchange", False
+    elif sb == "losers":
+        sf, asc = "percentchange", True
+    elif sb in ("volume", "active"):
+        sf, asc = "dayvolume", False
+    else:
+        sf, asc = "intradaymarketcap", False
+    rows = _screen_nse(sort_field=sf, sort_asc=asc, size=cap, min_mcap=10_000_000_000, sector=yf_sec)
+    for r in rows:
+        if r.get("market_cap"):
+            r["market_cap_cr"] = round(r["market_cap"] / 1e7, 1)
+    return {
+        "market_status": nse_market_status(),
+        "sector": yf_sec or "All NSE",
+        "sort_by": sb,
+        "stocks": rows,
     }

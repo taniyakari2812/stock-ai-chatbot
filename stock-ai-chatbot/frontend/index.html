@@ -6,7 +6,7 @@
 <title>Dalal Desk · Indian stock research &amp; live market assistant</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=2">
+<link rel="stylesheet" href="style.css?v=9">
 </head>
 <body>
 <div class="tape" aria-label="Market ticker"><div class="tape-track" id="tape"></div></div>
@@ -27,27 +27,48 @@
       <button data-tab="port">Portfolio</button>
       <button data-tab="profile">My Profile</button>
     </nav>
-    <label class="who">Signed in as
-      <input id="username" value="demo" maxlength="32" autocomplete="off">
-    </label>
+
+    <div class="account-card" id="account-card">
+      <div class="acct-info">
+        <span class="acct-dot" id="acct-dot"></span>
+        <div>
+          <small id="acct-label">Guest workspace</small>
+          <strong id="acct-name">demo</strong>
+        </div>
+      </div>
+      <div class="acct-actions">
+        <button type="button" class="primary acct-btn" id="open-auth">Login / Sign Up</button>
+        <button type="button" class="ghost acct-btn" id="logout-btn" style="display:none">Logout</button>
+      </div>
+    </div>
     <p class="mode" id="mode"></p>
   </aside>
 
   <main>
     <section id="tab-chat" class="tab on">
-      <div id="log" class="log"></div>
-      <div class="chips" id="chips">
-        <button>How is the market today?</button>
-        <button>Top gainers today</button>
-        <button>Should I invest in TCS?</button>
-        <button>Compare Infosys and Wipro</button>
-        <button>What are the top banking stocks?</button>
-        <button>Latest news on Reliance</button>
+      <div class="chat-shell">
+        <aside class="sessions-pane" aria-label="Saved question threads">
+          <button type="button" class="primary new-chat-btn" id="new-chat">+ New Chat</button>
+          <div class="sess-header">Saved Questions</div>
+          <div id="session-list" class="session-list"></div>
+        </aside>
+        <div class="chat-pane">
+          <div id="log" class="log"></div>
+          <div class="chips" id="chips">
+            <button>How is the market today?</button>
+            <button>List top 10 NIFTY 50 stocks</button>
+            <button>Latest RBI repo rate &amp; market impact</button>
+            <button>Upcoming IPOs in India</button>
+            <button>Should I invest in TCS?</button>
+            <button>Compare Infosys and Wipro</button>
+          </div>
+          <form id="chatform" class="composer">
+            <input id="msg" placeholder="Ask about any stock, NIFTY 50, IPOs, RBI policy, or live internet news" autocomplete="off">
+            <button class="primary">Send</button>
+            <button type="button" class="ghost" id="clear-chat" title="Clear all saved chats">Clear All</button>
+          </form>
+        </div>
       </div>
-      <form id="chatform" class="composer">
-        <input id="msg" placeholder="Ask about any stock, Nifty/Sensex, sector, gainers, or your portfolio" autocomplete="off">
-        <button class="primary">Send</button>
-      </form>
     </section>
 
     <section id="tab-market" class="tab">
@@ -117,7 +138,32 @@
     <p class="foot" id="disc"></p>
   </main>
 </div>
+
+<div class="modal-backdrop" id="auth-modal" hidden>
+  <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="auth-title">
+    <div class="modal-head">
+      <h2 id="auth-title">Account Access</h2>
+      <button type="button" class="close-btn" id="close-auth" aria-label="Close">×</button>
+    </div>
+    <p class="lead" style="margin-bottom:12px;font-size:13.5px">Sign in or create an account to save your personal question history, watchlist, portfolio &amp; risk profile.</p>
+    <div class="auth-tabs" id="auth-tabs">
+      <button type="button" data-mode="login" class="on">Login</button>
+      <button type="button" data-mode="register">Create Account</button>
+    </div>
+    <form id="auth-form" class="stack" style="max-width:none">
+      <label>Username
+        <input id="auth-user" placeholder="e.g. tushar (3–32 chars)" minlength="3" maxlength="32" autocomplete="username" required>
+      </label>
+      <label>Password
+        <input id="auth-pass" type="password" placeholder="At least 6 characters" minlength="6" maxlength="128" autocomplete="current-password" required>
+      </label>
+      <p id="auth-err" class="err" style="margin:0;min-height:1.1em;font-size:13px"></p>
+      <button class="primary" id="auth-submit">Login</button>
+    </form>
+  </div>
+</div>
+
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
-<script src="app.js?v=2"></script>
+<script src="app.js?v=9"></script>
 </body>
 </html>

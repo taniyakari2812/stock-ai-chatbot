@@ -1,15 +1,16 @@
-"""Company news + lightweight lexicon sentiment (an LLM can refine the summary on top).
-
-yfinance >=0.2.60 removed Ticker.news; we use yf.Search() instead which still
-returns headlines. Falls back gracefully to an empty list if the API changes again.
-"""
+"""Live company news via Yahoo Finance Search + Google News India RSS fallback, with lexicon sentiment."""
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
 import yfinance as yf
 from . import market_data as md
 
 POS = {"surge", "gain", "gains", "rally", "beat", "beats", "profit", "growth", "record", "upgrade", "strong",
-       "wins", "win", "order", "expansion", "dividend", "bullish", "jumps", "rises", "outperform", "buy"}
+       "wins", "win", "order", "expansion", "dividend", "bullish", "jumps", "rises", "outperform", "buy",
+       "recovers", "high", "soars", "boost", "positive", "up"}
 NEG = {"fall", "falls", "drop", "plunge", "miss", "misses", "loss", "losses", "downgrade", "weak", "probe",
-       "fraud", "lawsuit", "decline", "slump", "bearish", "cut", "cuts", "layoffs", "penalty", "sell", "default"}
+       "fraud", "lawsuit", "decline", "slump", "bearish", "cut", "cuts", "layoffs", "penalty", "sell", "default",
+       "low", "crash", "slides", "down"}
 
 
 def sentiment(text: str) -> float:
@@ -18,15 +19,56 @@ def sentiment(text: str) -> float:
     return round((p - n) / (p + n), 2) if p + n else 0.0
 
 
-def _fetch_news(symbol: str) -> list:
-    """Fetch news via yf.Search (works with modern yfinance). Falls back to empty list."""
+def _fetch_google_rss(query: str, limit: int = 8) -> list[dict]:
+    """Fetch live Indian financial headlines from Google News India RSS."""
     try:
-        info = md.get_info(symbol)
-        query = info.get("longName") or info.get("shortName") or symbol.replace(".NS", "").replace(".BO", "")
-        results = yf.Search(query, news_count=10).news or []
-        return results
+        q = urllib.parse.quote_plus(f"{query} NSE stock share")
+        url = f"https://news.google.com/rss/search?q={q}&hl=en-IN&gl=IN&ceid=IN:en"
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            root = ET.fromstring(resp.read())
+        out = []
+        for item in root.findall("./channel/item")[:limit]:
+            raw_title = item.findtext("title") or ""
+            source_el = item.find("source")
+            publisher = source_el.text.strip() if source_el is not None and source_el.text else ""
+            if publisher and raw_title.endswith(f" - {publisher}"):
+                raw_title = raw_title[: -(len(publisher) + 3)]
+            link = item.findtext("link") or ""
+            if raw_title:
+                out.append({"title": raw_title, "summary": "", "link": link, "publisher": publisher})
+        return out
     except Exception:
         return []
+
+
+def _fetch_news(symbol: str) -> list:
+    """Fetch news via yf.Search first, supplemented by Google News India RSS so headlines are never empty."""
+    clean_root = symbol.replace(".NS", "").replace(".BO", "").replace("^", "")
+    query = clean_root
+    try:
+        info = md.get_info(symbol)
+        query = info.get("shortName") or info.get("longName") or clean_root
+        # Clean corporate suffixes like "LTD." for cleaner search queries
+        for suf in (" LIMITED", " LTD.", " LTD"):
+            if query.upper().endswith(suf):
+                query = query[: -len(suf)].strip()
+    except Exception:
+        pass
+
+    results = []
+    try:
+        results = list(yf.Search(query, news_count=8).news or [])
+    except Exception:
+        results = []
+
+    if len(results) < 3:
+        rss_items = _fetch_google_rss(query, limit=8)
+        seen = {(it.get("content", it).get("title") or "").lower() for it in results}
+        for r in rss_items:
+            if r["title"].lower() not in seen:
+                results.append(r)
+    return results
 
 
 def get_news(symbol_or_name: str, limit: int = 8) -> dict:

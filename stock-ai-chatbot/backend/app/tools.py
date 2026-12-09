@@ -5,7 +5,7 @@ A parameter called `username` is injected by the app and hidden from the LLM.
 """
 import inspect
 from concurrent.futures import ThreadPoolExecutor
-from . import market_data as md, analysis as an, news as nw
+from . import market_data as md, analysis as an, news as nw, web_search as ws
 from .database import SessionLocal, WatchlistItem, Holding, get_user
 
 
@@ -22,6 +22,16 @@ def get_market_overview() -> dict:
 def get_market_movers(limit: int = 6) -> dict:
     """Live NSE top gainers, top losers, most active stocks, market breadth (advances vs declines), and sector performance."""
     return md.market_movers(limit=limit)
+
+
+def get_nifty50_stocks(limit: int = 10, sort_by: str = "market_cap") -> dict:
+    """List live NIFTY 50 constituent stocks with live price, % change, market cap (in Cr), and P/E. sort_by can be 'market_cap', 'gainers', 'losers', or 'volume'."""
+    return md.nifty50_stocks(limit=limit, sort_by=sort_by)
+
+
+def screen_nse_stocks(limit: int = 10, sort_by: str = "market_cap", sector: str = "") -> dict:
+    """Screen live NSE stocks across all 3,600+ listed companies. sort_by: 'market_cap', 'gainers', 'losers', or 'volume'. Optional sector filter."""
+    return md.screen_nse_stocks(limit=limit, sort_by=sort_by, sector=sector)
 
 
 def get_stock_overview(symbol: str) -> dict:
@@ -44,11 +54,23 @@ def get_news_sentiment(symbol: str) -> dict:
     return nw.get_news(symbol)
 
 
+def search_web(query: str, limit: int = 6) -> dict:
+    """Search the live internet (DuckDuckGo + Google News India) for up-to-date information on IPOs, RBI policy, SEBI rules, corporate actions, macroeconomy, earnings commentary, or any current topic."""
+    return ws.search_internet(query=query, limit=limit)
+
+
+def fetch_webpage(url: str) -> dict:
+    """Read the main text content of a public webpage URL returned by search_web when deeper details are needed."""
+    return ws.read_webpage(url=url)
+
+
 def top_stocks(sector: str, limit: int = 5, username: str = "demo") -> dict:
-    """Rank the leading NSE stocks of a sector (banking, it, pharma, auto, fmcg, energy, metals, defence) by analysis score."""
+    """Rank the leading NSE stocks of a sector (banking, it, pharma, auto, fmcg, energy, metals, defence, industrials, utilities, telecom, realty) by analysis score."""
     key = md.SECTOR_WORDS.get(sector.lower().strip(), sector.lower().strip())
-    if key not in md.SECTORS:
-        return {"error": f"Unknown sector '{sector}'. Choose from: {', '.join(md.SECTORS)}"}
+    symbols = md.live_sector_symbols(key, limit=max(limit + 2, 7))
+    if not symbols:
+        all_opts = sorted(set(md.SECTORS) | set(md.YF_SECTORS))
+        return {"error": f"Unknown sector '{sector}'. Choose from: {', '.join(all_opts)}"}
     profile = _profile(username)
 
     def safe(sym):
@@ -62,7 +84,7 @@ def top_stocks(sector: str, limit: int = 5, username: str = "demo") -> dict:
             return None
 
     with ThreadPoolExecutor(max_workers=6) as ex:
-        rows = [r for r in ex.map(safe, md.SECTORS[key]) if r]
+        rows = [r for r in ex.map(safe, symbols) if r]
     rows.sort(key=lambda r: r["score"] or 0, reverse=True)
     return {"sector": key, "ranking": rows[:limit]}
 
@@ -146,8 +168,10 @@ def remove_holding(holding_id: int, username: str = "demo") -> dict:
     return {"removed": holding_id}
 
 
-TOOLS = [get_market_overview, get_market_movers, get_stock_overview, analyze_stock, compare_stocks,
-         get_news_sentiment, top_stocks, get_watchlist, add_to_watchlist, remove_from_watchlist,
+TOOLS = [get_market_overview, get_market_movers, get_nifty50_stocks, screen_nse_stocks,
+         get_stock_overview, analyze_stock, compare_stocks,
+         get_news_sentiment, search_web, fetch_webpage, top_stocks,
+         get_watchlist, add_to_watchlist, remove_from_watchlist,
          get_portfolio, add_holding, remove_holding]
 REGISTRY = {f.__name__: f for f in TOOLS}
 _JSON_TYPES = {str: "string", int: "integer", float: "number"}
@@ -172,9 +196,20 @@ def call_tool(name: str, args: dict, username: str):
     fn = REGISTRY.get(name)
     if not fn:
         return {"error": f"unknown tool {name}"}
-    if "username" in inspect.signature(fn).parameters:
-        args = {**args, "username": username}
+    sig = inspect.signature(fn).parameters
     try:
-        return fn(**args)
+        clean_args = {}
+        for k, v in (args or {}).items():
+            if k not in sig or v is None:
+                continue
+            ann = sig[k].annotation
+            if ann is int and not isinstance(v, bool):
+                v = int(float(v))
+            elif ann is float and not isinstance(v, bool):
+                v = float(v)
+            clean_args[k] = v
+        if "username" in sig:
+            clean_args["username"] = username
+        return fn(**clean_args)
     except Exception as e:  # surface errors to the model so it can recover
         return {"error": str(e)}
