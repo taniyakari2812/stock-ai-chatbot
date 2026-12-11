@@ -267,3 +267,23 @@ def test_jwt_auth_and_saved_chat_sessions():
             db.query(db_mod.ChatSession).filter_by(username=test_u).delete()
             db.query(db_mod.User).filter_by(username=test_u).delete()
             db.commit()
+
+
+def test_voice_transcription_validation_and_mock():
+    st = main.status()
+    assert "voice_enabled" in st
+
+    with patch.object(agent, "_provider", return_value=("groq", "gsk_validmockkey12345")):
+        with pytest.raises(ValueError):
+            agent.transcribe_audio(b"tiny")
+
+        class _FakeResp:
+            is_success = True
+            status_code = 200
+            def json(self):
+                return {"text": " Should I invest in HDFC Bank? "}
+
+        with patch("httpx.Client.post", return_value=_FakeResp()) as mock_post:
+            text = agent.transcribe_audio(b"0" * 1024, content_type="audio/webm;codecs=opus")
+            assert text == "Should I invest in HDFC Bank?"
+            assert mock_post.called

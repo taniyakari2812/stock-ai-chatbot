@@ -2,6 +2,7 @@ const $ = (id) => document.getElementById(id);
 let currentUser = localStorage.getItem("auth_user") || "demo";
 let authToken = localStorage.getItem("auth_token") || "";
 let currentSessionId = null;
+let serverVoiceEnabled = false;
 
 const user = () => currentUser;
 const inr = (n) => (n == null ? "n/a" : "₹" + Number(n).toLocaleString("en-IN", { maximumFractionDigits: 2 }));
@@ -100,6 +101,7 @@ function md(text) {
 /* ---------- tabs ---------- */
 let activeTab = "chat";
 function switchTab(t) {
+  stopSpeaking();
   activeTab = t;
   document.querySelectorAll("nav button").forEach((b) => b.classList.toggle("on", b.dataset.tab === t));
   document.querySelectorAll(".tab").forEach((s) => s.classList.toggle("on", s.id === "tab-" + t));
@@ -143,7 +145,10 @@ $("tape").addEventListener("click", (e) => {
 async function loadStatus() {
   try {
     const s = await api("/status");
-    $("mode").textContent = s.ai_enabled ? "AI agent on" : "Offline mode: rule-based live engine";
+    serverVoiceEnabled = Boolean(s.voice_enabled);
+    $("mode").textContent = s.ai_enabled
+      ? (serverVoiceEnabled ? "AI agent + Whisper voice on" : "AI agent on")
+      : "Offline mode: rule-based live engine";
     $("disc").textContent = s.disclaimer;
     const ms = s.market_status;
     if (ms) {
@@ -156,12 +161,77 @@ async function loadStatus() {
   }
 }
 
+/* ---------- voice output (text-to-speech) ---------- */
+let activeSpeakBtn = null;
+
+function stripMarkdownForSpeech(raw) {
+  return String(raw || "")
+    .replace(/\[\[\d+\]\]\([^)]+\)/g, "")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/\*\*Sources:\*\*[\s\S]*$/i, "")
+    .replace(/₹\s*/g, "rupees ")
+    .replace(/^#{1,4}\s+/gm, "")
+    .replace(/\|/g, ", ")
+    .replace(/[-*_`~>]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function stopSpeaking() {
+  if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+  if (activeSpeakBtn) {
+    activeSpeakBtn.classList.remove("speaking");
+    activeSpeakBtn.textContent = "🔊 Listen";
+    activeSpeakBtn = null;
+  }
+}
+
+function toggleSpeak(btn, rawText) {
+  if (!("speechSynthesis" in window)) return;
+  if (activeSpeakBtn === btn) {
+    stopSpeaking();
+    return;
+  }
+  stopSpeaking();
+  const clean = stripMarkdownForSpeech(rawText);
+  if (!clean) return;
+  const utt = new SpeechSynthesisUtterance(clean.slice(0, 1800));
+  const voices = window.speechSynthesis.getVoices() || [];
+  const inVoice = voices.find((v) => /en[-_]IN/i.test(v.lang)) || voices.find((v) => /^en/i.test(v.lang));
+  if (inVoice) utt.voice = inVoice;
+  utt.lang = inVoice ? inVoice.lang : "en-IN";
+  utt.rate = 1.02;
+  activeSpeakBtn = btn;
+  btn.classList.add("speaking");
+  btn.textContent = "⏹ Stop";
+  utt.onend = () => { if (activeSpeakBtn === btn) stopSpeaking(); };
+  utt.onerror = () => { if (activeSpeakBtn === btn) stopSpeaking(); };
+  window.speechSynthesis.speak(utt);
+}
+
 /* ---------- chat & saved question sessions ---------- */
 function addBubble(role, text, meta) {
   const d = document.createElement("div");
   d.className = "bubble " + (role === "user" ? "me" : "");
   d.innerHTML = role === "user" ? esc(text) : md(text);
-  if (meta) d.insertAdjacentHTML("beforeend", `<div class="meta">${esc(meta)}</div>`);
+  if (role !== "user") {
+    const metaRow = document.createElement("div");
+    metaRow.className = "meta";
+    const left = document.createElement("span");
+    left.textContent = meta || "";
+    metaRow.appendChild(left);
+    if ("speechSynthesis" in window && text) {
+      const spk = document.createElement("button");
+      spk.type = "button";
+      spk.className = "speak-btn";
+      spk.textContent = "🔊 Listen";
+      spk.addEventListener("click", () => toggleSpeak(spk, text));
+      metaRow.appendChild(spk);
+    }
+    d.appendChild(metaRow);
+  } else if (meta) {
+    d.insertAdjacentHTML("beforeend", `<div class="meta"><span>${esc(meta)}</span></div>`);
+  }
   $("log").appendChild(d);
   $("log").scrollTop = $("log").scrollHeight;
   return d;
@@ -423,9 +493,177 @@ async function send(text) {
 $("chatform").addEventListener("submit", (e) => { e.preventDefault(); const t = $("msg").value.trim(); $("msg").value = ""; send(t); });
 $("chips").addEventListener("click", (e) => e.target.tagName === "BUTTON" && send(e.target.textContent));
 $("clear-chat").addEventListener("click", async () => {
+  stopSpeaking();
   await api("/chat/history/" + encodeURIComponent(user()), { method: "DELETE" });
   loadHistory();
 });
+
+/* ---------- voice input (Groq Whisper + Web Speech fallback) ---------- */
+let activeVoiceSession = null;
+
+function _setHint(el, msg, isLive = false) {
+  if (!el) return;
+  el.textContent = msg;
+  el.classList.toggle("live", isLive);
+}
+
+async function toggleVoiceInput({ btn, inputEl, hintEl, onResult, stripTrailingDot = false }) {
+  if (btn.classList.contains("busy")) return;
+
+  // Clicking the active recording mic stops and transcribes
+  if (activeVoiceSession && activeVoiceSession.btn === btn) {
+    activeVoiceSession.stop();
+    return;
+  }
+  if (activeVoiceSession) {
+    activeVoiceSession.stop();
+  }
+
+  const hadDraft = Boolean(inputEl.value.trim());
+
+  // Path A: Server-side Groq Whisper via MediaRecorder (works in Brave, Chrome, Edge, Firefox, Safari)
+  if (serverVoiceEnabled && navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== "undefined") {
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch (err) {
+      const msg = err.name === "NotAllowedError"
+        ? "Microphone access was blocked. Allow microphone permission in your browser's address bar and try again."
+        : "No microphone detected: " + err.message;
+      _setHint(hintEl, msg, false);
+      return;
+    }
+
+    const mime = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus", "audio/mp4"]
+      .find((m) => MediaRecorder.isTypeSupported(m)) || "";
+    const recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+    const chunks = [];
+    recorder.ondataavailable = (ev) => { if (ev.data && ev.data.size > 0) chunks.push(ev.data); };
+
+    const autoStopTimer = setTimeout(() => {
+      if (recorder.state === "recording") recorder.stop();
+    }, 30000);
+
+    btn.classList.add("recording");
+    _setHint(hintEl, "🎙️ Listening… speak clearly, then click the mic button again to submit.", true);
+
+    activeVoiceSession = {
+      btn,
+      stop() {
+        clearTimeout(autoStopTimer);
+        if (recorder.state === "recording") recorder.stop();
+      },
+    };
+
+    recorder.onstop = async () => {
+      clearTimeout(autoStopTimer);
+      stream.getTracks().forEach((t) => t.stop());
+      btn.classList.remove("recording");
+      activeVoiceSession = null;
+
+      const blobType = recorder.mimeType || mime || "audio/webm";
+      const blob = new Blob(chunks, { type: blobType });
+      if (blob.size < 250) {
+        _setHint(hintEl, "Recording was too brief. Click the mic and speak your question.", false);
+        return;
+      }
+
+      btn.classList.add("busy");
+      _setHint(hintEl, "Transcribing voice with Whisper…", false);
+      try {
+        const ext = blobType.includes("ogg") ? "ogg" : blobType.includes("mp4") ? "m4a" : "webm";
+        const fd = new FormData();
+        fd.append("file", blob, `voice.${ext}`);
+        const headers = authToken ? { Authorization: "Bearer " + authToken } : {};
+        const resp = await fetch("/api/voice/transcribe", { method: "POST", headers, body: fd });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) throw new Error(data.detail || "Voice transcription failed");
+        let text = (data.text || "").trim();
+        if (stripTrailingDot) text = text.replace(/[.?!]+$/, "").trim();
+        if (!text) {
+          _setHint(hintEl, "Couldn't catch any words. Please try speaking again.", false);
+          return;
+        }
+        _setHint(hintEl, "", false);
+        if (hadDraft) {
+          inputEl.value = (inputEl.value.trim() + " " + text).trim();
+          inputEl.focus();
+        } else {
+          onResult(text);
+        }
+      } catch (err) {
+        _setHint(hintEl, "Voice error: " + err.message, false);
+      } finally {
+        btn.classList.remove("busy");
+      }
+    };
+
+    recorder.start();
+    return;
+  }
+
+  // Path B: Browser Web Speech API fallback (en-IN) when Groq Whisper is not configured
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) {
+    _setHint(hintEl, "Voice input is not supported in this browser without a Groq API key.", false);
+    return;
+  }
+  const rec = new SR();
+  rec.lang = "en-IN";
+  rec.interimResults = true;
+  let finalTranscript = "";
+  btn.classList.add("recording");
+  _setHint(hintEl, "🎙️ Listening (browser speech)…", true);
+
+  activeVoiceSession = {
+    btn,
+    stop() { rec.stop(); },
+  };
+
+  rec.onresult = (ev) => {
+    let interim = "";
+    for (let i = ev.resultIndex; i < ev.results.length; i++) {
+      const piece = ev.results[i][0].transcript;
+      if (ev.results[i].isFinal) finalTranscript += piece + " ";
+      else interim += piece;
+    }
+    inputEl.value = (finalTranscript + interim).trim();
+  };
+  rec.onerror = (ev) => {
+    _setHint(hintEl, "Speech recognition error: " + ev.error, false);
+  };
+  rec.onend = () => {
+    btn.classList.remove("recording");
+    activeVoiceSession = null;
+    let text = inputEl.value.trim();
+    if (stripTrailingDot) text = text.replace(/[.?!]+$/, "").trim();
+    _setHint(hintEl, "", false);
+    if (text && !hadDraft) {
+      inputEl.value = "";
+      onResult(text);
+    }
+  };
+  rec.start();
+}
+
+$("mic-chat").addEventListener("click", () =>
+  toggleVoiceInput({
+    btn: $("mic-chat"),
+    inputEl: $("msg"),
+    hintEl: $("voice-hint"),
+    onResult: (text) => { $("msg").value = ""; send(text); },
+  })
+);
+
+$("mic-lookup").addEventListener("click", () =>
+  toggleVoiceInput({
+    btn: $("mic-lookup"),
+    inputEl: $("sym"),
+    hintEl: $("lookup-voice-hint"),
+    stripTrailingDot: true,
+    onResult: (text) => { $("sym").value = text; lookup(text, "6mo"); },
+  })
+);
 
 /* ---------- live market pulse ---------- */
 let marketLoaded = false;

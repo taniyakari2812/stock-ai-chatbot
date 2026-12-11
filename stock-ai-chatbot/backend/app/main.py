@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 from pathlib import Path
-from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi import FastAPI, File, Header, HTTPException, Request, UploadFile
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sqlalchemy import func
@@ -260,9 +260,22 @@ def clear_chat_history(username: str, authorization: str | None = Header(default
 def status():
     return {
         "ai_enabled": agent.llm_available(),
+        "voice_enabled": agent.voice_available(),
         "disclaimer": DISCLAIMER,
         "market_status": md.nse_market_status(),
     }
+
+
+@app.post("/api/voice/transcribe")
+async def voice_transcribe(file: UploadFile = File(...)):
+    raw = await file.read()
+    try:
+        text = agent.transcribe_audio(raw, content_type=file.content_type or "audio/webm", filename=file.filename or "voice.webm")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:
+        raise HTTPException(502, f"Voice transcription error: {e}")
+    return {"text": text}
 
 
 @app.get("/api/ticker")

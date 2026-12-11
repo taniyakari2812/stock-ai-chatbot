@@ -44,6 +44,64 @@ def llm_available() -> bool:
     return _provider() is not None
 
 
+def voice_available() -> bool:
+    prov = _provider()
+    return bool(prov and prov[0] == "groq")
+
+
+_WHISPER_PROMPT = (
+    "Indian stock market assistant query about NSE, BSE, NIFTY 50, SENSEX, Bank Nifty, "
+    "Reliance, TCS, HDFC Bank, Infosys, Wipro, ICICI Bank, SBI, Eternal, Zomato, Paytm, "
+    "Swiggy, Bajaj Finance, Tata Steel, HAL, BEL, IRCTC, RBI repo rate, SEBI, IPO, "
+    "P/E ratio, ROE, RSI, MACD, watchlist, portfolio, top gainers, top losers."
+)
+
+
+def transcribe_audio(audio_bytes: bytes, content_type: str = "audio/webm", filename: str = "voice.webm") -> str:
+    """Transcribe spoken user audio via Groq Whisper (whisper-large-v3-turbo with whisper-large-v3 fallback)."""
+    prov = _provider()
+    if not prov or prov[0] != "groq":
+        raise ValueError("Server-side Whisper transcription requires a Groq API key.")
+    if not audio_bytes or len(audio_bytes) < 200:
+        raise ValueError("Recording was too short or empty. Please speak clearly and try again.")
+    if len(audio_bytes) > 10 * 1024 * 1024:
+        raise ValueError("Audio clip exceeds 10 MB limit.")
+
+    ct = (content_type or "audio/webm").split(";")[0].strip().lower()
+    ext_map = {
+        "audio/ogg": "voice.ogg",
+        "audio/mp4": "voice.m4a",
+        "audio/x-m4a": "voice.m4a",
+        "audio/wav": "voice.wav",
+        "audio/x-wav": "voice.wav",
+        "audio/mpeg": "voice.mp3",
+        "audio/mp3": "voice.mp3",
+    }
+    clean_name = ext_map.get(ct, filename if filename and "." in filename else "voice.webm")
+    headers = {"Authorization": f"Bearer {prov[1]}"}
+
+    with httpx.Client(timeout=30.0) as client:
+        last_resp = None
+        for mdl in ("whisper-large-v3-turbo", "whisper-large-v3"):
+            resp = client.post(
+                "https://api.groq.com/openai/v1/audio/transcriptions",
+                headers=headers,
+                data={"model": mdl, "language": "en", "response_format": "json", "prompt": _WHISPER_PROMPT},
+                files={"file": (clean_name, audio_bytes, ct or "audio/webm")},
+            )
+            last_resp = resp
+            if resp.is_success:
+                txt = (resp.json().get("text") or "").strip()
+                if txt.lower() in {"thank you.", "thanks for watching.", "thanks for watching!", "you", "."}:
+                    return ""
+                return txt
+            if resp.status_code not in (429, 404, 503):
+                break
+        if last_resp is not None:
+            last_resp.raise_for_status()
+    return ""
+
+
 def _get_client():
     global _client
     if _client is None:
